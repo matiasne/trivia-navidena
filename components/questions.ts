@@ -6,12 +6,13 @@ import { useStoredValue, writeStorage } from "./hooks";
 
 const KEY = "trivia-questions";
 
-/** Las preguntas que el anfitrión cargó en este navegador ([] mientras carga o si no hay). */
-export function useStoredQuestions(): Question[] {
+/** Las preguntas guardadas en este navegador: `undefined` mientras carga, null si nunca se guardaron. */
+export function useStoredQuestions(): Question[] | null | undefined {
   const raw = useStoredValue(KEY);
   return useMemo(() => {
+    if (raw == null) return raw;
     try {
-      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      const parsed: unknown = JSON.parse(raw);
       return Array.isArray(parsed) ? (parsed as Question[]) : [];
     } catch {
       return [];
@@ -20,5 +21,16 @@ export function useStoredQuestions(): Question[] {
 }
 
 export function saveQuestions(questions: Question[]) {
-  writeStorage(KEY, questions.length ? JSON.stringify(questions) : null);
+  writeStorage(KEY, JSON.stringify(questions));
+}
+
+/** Copia al localStorage las preguntas de ejemplo del servidor (`lib/questions.ts`). */
+export async function loadExampleQuestions(password: string) {
+  try {
+    const res = await fetch("/api/host/questions", {
+      headers: { "x-host-password": password },
+      cache: "no-store",
+    });
+    if (res.ok) saveQuestions(await res.json());
+  } catch {}
 }

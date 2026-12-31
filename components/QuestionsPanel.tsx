@@ -8,8 +8,14 @@ const EMPTY_OPTIONS = OPTION_STYLES.map(() => "");
 const MIN_OPTIONS = 2;
 
 /** Panel del anfitrión para cargar preguntas. Se guardan en el localStorage de este navegador. */
-export function QuestionsPanel({ onClose }: { onClose: () => void }) {
-  const questions = useStoredQuestions();
+export function QuestionsPanel({
+  onClose,
+  onLoadExamples,
+}: {
+  onClose: () => void;
+  onLoadExamples: () => void;
+}) {
+  const questions = useStoredQuestions() ?? [];
   const [text, setText] = useState("");
   const [options, setOptions] = useState(EMPTY_OPTIONS);
   const [correct, setCorrect] = useState<number | null>(null);
@@ -49,10 +55,7 @@ export function QuestionsPanel({ onClose }: { onClose: () => void }) {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-5xl font-bold text-gold">Preguntas</h1>
-          <p className="mt-2 text-muted">
-            Se guardan en este navegador y se usan al empezar el juego.
-            {questions.length === 0 && " Si no cargás ninguna, se juega con las de ejemplo."}
-          </p>
+          <p className="mt-2 text-muted">Se guardan en este navegador y se usan al empezar el juego.</p>
         </div>
         <button onClick={onClose} className="shrink-0 rounded-xl bg-white/10 px-4 py-2 hover:bg-white/20">
           ← Volver a la sala
@@ -108,7 +111,12 @@ export function QuestionsPanel({ onClose }: { onClose: () => void }) {
         <div>
           <h2 className="text-xl font-bold">Cargadas ({questions.length})</h2>
           {questions.length === 0 ? (
-            <p className="mt-3 text-muted">Todavía no cargaste ninguna pregunta.</p>
+            <div className="mt-3 flex flex-col items-start gap-3">
+              <p className="text-muted">Todavía no hay ninguna pregunta.</p>
+              <button onClick={onLoadExamples} className="rounded-xl bg-white/10 px-4 py-2 hover:bg-white/20">
+                Cargar las de ejemplo
+              </button>
+            </div>
           ) : (
             <ol className="mt-3 flex flex-col gap-3">
               {questions.map((q, i) => (

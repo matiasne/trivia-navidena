@@ -7,7 +7,7 @@ Una trivia en vivo para Año Nuevo. El anfitrión muestra las preguntas en una p
 
 ## Editar el juego
 
-- Preguntas: en `/host`, con el botón **✏️ Preguntas** de la sala de espera. Se guardan en el navegador (localStorage) y se mandan al servidor al empezar el juego. Si no cargás ninguna, se usan las de ejemplo de [`lib/questions.ts`](lib/questions.ts).
+- Preguntas: en `/host`, con el botón **✏️ Preguntas** de la sala de espera. Todas se guardan en el navegador (localStorage) y se mandan al servidor al empezar el juego. La primera vez se copian ahí las de ejemplo de [`lib/questions.ts`](lib/questions.ts).
 - Puntaje y tiempos: [`lib/config.ts`](lib/config.ts)
 
 Puntaje por pregunta: **500** por responder bien, más hasta **500** por velocidad (baja de forma lineal hasta 0 al terminar el tiempo), más **200** para el primero que responde bien.

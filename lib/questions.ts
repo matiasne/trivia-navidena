@@ -1,6 +1,6 @@
 /**
- * ✏️ Preguntas de ejemplo: se usan cuando el anfitrión no cargó las suyas en el
- * panel de `/host` (esas se guardan en el localStorage de su navegador).
+ * ✏️ Preguntas de ejemplo. La primera vez que el anfitrión entra a `/host` se copian
+ * al localStorage de su navegador; de ahí en más se agregan y borran desde el panel.
  *
  * - `options`: de 2 a 4 respuestas.
  * - `correct`: posición de la respuesta correcta en `options` (0 = la primera).

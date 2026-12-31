@@ -1,5 +1,5 @@
 import { SCORING } from "./config";
-import { QUESTIONS, type Question } from "./questions";
+import type { Question } from "./questions";
 import { getStore } from "./store";
 import type { HostView, Phase, PlayerView, RankedPlayer, RoundSummary } from "./types";
 
@@ -10,7 +10,7 @@ interface GameState {
   /** Momento del servidor (ms) en que se abren las respuestas de la pregunta actual. */
   startedAt: number;
   round: RoundResult | null;
-  /** Preguntas que cargó el anfitrión para esta partida. Si no hay, se usan las de `lib/questions.ts`. */
+  /** Preguntas de la partida: las manda el anfitrión al empezar, desde el localStorage de su navegador. */
   questions?: Question[];
 }
 
@@ -52,7 +52,7 @@ const DAY = 60 * 60 * 24;
 
 const timeLimitMs = (q: Question) => (q.timeLimit ?? SCORING.defaultTimeLimitSec) * 1000;
 
-const questionsOf = (state: GameState) => state.questions ?? QUESTIONS;
+const questionsOf = (state: GameState) => state.questions ?? [];
 
 function newState(): GameState {
   return { gameId: crypto.randomUUID().slice(0, 8), phase: "lobby", q: 0, startedAt: 0, round: null };
@@ -300,8 +300,8 @@ export async function hostAction(
   switch (action) {
     case "start":
       if (state.phase !== "lobby") throw new GameError("El juego ya empezó");
-      if (questions !== undefined) state.questions = parseQuestions(questions);
-      if (!questionsOf(state).length) throw new GameError("No hay preguntas cargadas");
+      state.questions = parseQuestions(questions ?? []);
+      if (!state.questions.length) throw new GameError("No hay preguntas cargadas");
       openQuestion(state, 0);
       break;
     case "reveal":

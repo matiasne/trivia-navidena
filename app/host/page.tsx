@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { useNow, useOrigin, usePoll, useStoredValue, writeStorage } from "@/components/hooks";
 import { OPTION_STYLES } from "@/components/options";
-import { useStoredQuestions } from "@/components/questions";
+import { loadExampleQuestions, useStoredQuestions } from "@/components/questions";
 import { QuestionsPanel } from "@/components/QuestionsPanel";
 import type { HostAction } from "@/lib/game";
 import type { HostView, RankedPlayer } from "@/lib/types";
@@ -84,8 +84,8 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
           body: JSON.stringify({
             action,
             playerId,
-            // Las preguntas del panel viven en este navegador: el servidor las recibe al empezar.
-            questions: action === "start" && questions.length ? questions : undefined,
+            // Las preguntas viven en el localStorage de este navegador: el servidor las recibe al empezar.
+            questions: action === "start" ? (questions ?? []) : undefined,
           }),
         });
         setActionError(res.ok ? null : ((await res.json()).error ?? "Error"));
@@ -96,6 +96,11 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
     },
     [password, refresh, questions],
   );
+
+  // Primera vez en este navegador: copiar al localStorage las preguntas de ejemplo.
+  useEffect(() => {
+    if (questions === null) loadExampleQuestions(password);
+  }, [questions, password]);
 
   // Revelar automáticamente cuando se acaba el tiempo o respondieron todos.
   const latest = useRef({ data, act });
@@ -141,7 +146,7 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
           <span>👥 {data.players.length}</span>
           {data.phase === "lobby" && (
             <button onClick={() => setEditing(!editing)} className="rounded bg-white/10 px-2 py-1">
-              ✏️ Preguntas{questions.length > 0 && ` (${questions.length})`}
+              ✏️ Preguntas ({questions?.length ?? 0})
             </button>
           )}
           {confirmReset ? (
@@ -175,7 +180,10 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
       <div className="flex flex-1 flex-col py-6">
         {data.phase === "lobby" &&
           (editing ? (
-            <QuestionsPanel onClose={() => setEditing(false)} />
+            <QuestionsPanel
+              onClose={() => setEditing(false)}
+              onLoadExamples={() => loadExampleQuestions(password)}
+            />
           ) : (
             <Lobby data={data} joinUrl={joinUrl} shortUrl={shortUrl} onKick={(id) => act("kick", id)} />
           ))}

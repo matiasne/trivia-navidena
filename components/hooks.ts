@@ -26,7 +26,7 @@ export function useOrigin() {
 
 const STORAGE_EVENT = "trivia-storage";
 
-function readStorage(key: string) {
+export function readStorage(key: string) {
   try {
     return localStorage.getItem(key);
   } catch {

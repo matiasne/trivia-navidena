@@ -21,10 +21,10 @@ export default function JoinPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/join", {
+      const res = await fetch("/api/game", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ type: "join", name }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);

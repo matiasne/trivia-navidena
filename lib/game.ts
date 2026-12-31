@@ -1,17 +1,31 @@
 import { SCORING } from "./config";
 import type { Question } from "./questions";
-import { getStore } from "./store";
 import type { HostView, Phase, PlayerView, RankedPlayer, RoundSummary } from "./types";
 
-interface GameState {
+// Reglas del juego, sin almacenamiento: funciones puras sobre un `GameState`.
+// La partida vive en el localStorage del navegador del anfitrión (`components/game.ts`);
+// el servidor solo guarda en memoria la última copia que recibió (`lib/relay.ts`).
+
+export interface GameState {
   gameId: string;
+  /** Versión de esta copia: cuándo se creó la partida, cuántos cambios lleva y un desempate (ver `isNewer`). */
+  createdAt: number;
+  rev: number;
+  tie: number;
   phase: Phase;
   q: number;
-  /** Momento del servidor (ms) en que se abren las respuestas de la pregunta actual. */
+  /** Momento (ms, reloj del servidor) en que se abren las respuestas de la pregunta actual. */
   startedAt: number;
+  /** La pregunta ya no acepta respuestas: el anfitrión la cierra justo antes de revelar. */
+  closed: boolean;
   round: RoundResult | null;
-  /** Preguntas de la partida: las manda el anfitrión al empezar, desde el localStorage de su navegador. */
-  questions?: Question[];
+  /** Preguntas de la partida: se copian del localStorage del anfitrión al empezar. */
+  questions: Question[];
+  players: Record<string, Player>;
+  /** Respuestas a la pregunta actual, por jugador. */
+  answers: Record<string, Answer>;
+  /** Jugadores que quitó el anfitrión, para no volver a sumarlos. */
+  kicked: string[];
 }
 
 interface RoundResult extends RoundSummary {
@@ -33,6 +47,32 @@ interface Answer {
   t: number;
 }
 
+/** Un jugador que entró: lo recibe el servidor y se lo pasa al anfitrión. */
+export interface JoinMessage {
+  id: string;
+  name: string;
+  at: number;
+}
+
+/** Una respuesta que aceptó el servidor, con su hora de llegada. */
+export interface AnswerMessage {
+  playerId: string;
+  gameId: string;
+  q: number;
+  choice: number;
+  at: number;
+}
+
+/** Respuesta del servidor a cada sincronización del anfitrión. */
+export interface SyncReply {
+  /** Hora del servidor (ms), para estimar la diferencia con el reloj del anfitrión. */
+  now: number;
+  /** La copia del servidor, solo si es más nueva que la que mandó el anfitrión. */
+  state?: GameState;
+  joins: JoinMessage[];
+  answers: AnswerMessage[];
+}
+
 export class GameError extends Error {
   constructor(
     message: string,
@@ -42,38 +82,62 @@ export class GameError extends Error {
   }
 }
 
-const K = {
-  state: "trivia:state",
-  players: "trivia:players",
-  answers: (gameId: string, q: number) => `trivia:${gameId}:answers:${q}`,
-  revealLock: (gameId: string, q: number) => `trivia:${gameId}:reveal:${q}`,
-};
-const DAY = 60 * 60 * 24;
+const PHASES: Phase[] = ["lobby", "question", "reveal", "scoreboard", "final"];
 
 const timeLimitMs = (q: Question) => (q.timeLimit ?? SCORING.defaultTimeLimitSec) * 1000;
 
-const questionsOf = (state: GameState) => state.questions ?? [];
-
-function newState(): GameState {
-  return { gameId: crypto.randomUUID().slice(0, 8), phase: "lobby", q: 0, startedAt: 0, round: null };
+export function newGame(now: number): GameState {
+  return {
+    // Sin crypto.randomUUID: no existe en el navegador cuando se entra por http://192.168.x.x.
+    gameId: Math.random().toString(36).slice(2, 10),
+    createdAt: now,
+    rev: 0,
+    tie: Math.random(),
+    phase: "lobby",
+    q: 0,
+    startedAt: 0,
+    closed: false,
+    round: null,
+    questions: [],
+    players: {},
+    answers: {},
+    kicked: [],
+  };
 }
 
-async function getState(): Promise<GameState> {
-  const store = getStore();
-  const raw = await store.get(K.state);
-  if (raw) return JSON.parse(raw);
-  const fresh = newState();
-  await store.set(K.state, JSON.stringify(fresh), { nx: true });
-  return JSON.parse((await store.get(K.state)) ?? JSON.stringify(fresh));
+/** Entre dos copias gana la partida más nueva y, dentro de la misma partida, la que tiene más cambios. */
+export function isNewer(a: GameState, b: GameState) {
+  if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt;
+  if (a.rev !== b.rev) return a.rev > b.rev;
+  return a.tie > b.tie;
 }
 
-async function saveState(state: GameState) {
-  await getStore().set(K.state, JSON.stringify(state));
+/** Marca un cambio hecho por el anfitrión. */
+export function touch(state: GameState) {
+  state.rev++;
+  state.tie = Math.random();
 }
 
-async function getPlayers(): Promise<Player[]> {
-  const all = await getStore().hgetall(K.players);
-  return Object.values(all).map((v) => JSON.parse(v) as Player);
+/** Chequeo liviano de lo que se lee del localStorage o llega al servidor. */
+export function isGameState(value: unknown): value is GameState {
+  const s = value as GameState | null;
+  return (
+    typeof s === "object" &&
+    s !== null &&
+    typeof s.gameId === "string" &&
+    typeof s.createdAt === "number" &&
+    typeof s.rev === "number" &&
+    typeof s.tie === "number" &&
+    typeof s.startedAt === "number" &&
+    PHASES.includes(s.phase) &&
+    Array.isArray(s.questions) &&
+    (s.phase === "lobby" || s.questions[s.q] != null) &&
+    typeof s.players === "object" &&
+    s.players !== null &&
+    typeof s.answers === "object" &&
+    s.answers !== null &&
+    Array.isArray(s.kicked)
+  );
 }
 
 function rankPlayers(players: Player[], round: RoundResult | null): RankedPlayer[] {
@@ -87,92 +151,69 @@ function rankPlayers(players: Player[], round: RoundResult | null): RankedPlayer
   }));
 }
 
-function timing(state: GameState) {
-  if (state.phase !== "question") return { startsInMs: 0, remainingMs: 0 };
-  const now = Date.now();
-  const limit = timeLimitMs(questionsOf(state)[state.q]);
-  return {
-    startsInMs: Math.max(0, state.startedAt - now),
-    remainingMs: Math.max(0, Math.min(limit, state.startedAt + limit - now)),
-  };
-}
-
 function hasQuestion(phase: Phase) {
   return phase === "question" || phase === "reveal" || phase === "scoreboard";
 }
 
 // ---------------------------------------------------------------- jugadores
 
-export async function join(name: string, existingId?: string) {
-  const store = getStore();
-  const clean = name.trim().replace(/\s+/g, " ").slice(0, 20);
-  if (!clean) throw new GameError("Escribí tu nombre");
-
-  const players = await getPlayers();
-  if (existingId) {
-    const me = players.find((p) => p.id === existingId);
-    if (me) return { id: me.id, name: me.name };
-  }
-  if (players.some((p) => p.name.toLowerCase() === clean.toLowerCase())) {
-    throw new GameError("Ese nombre ya está en uso, probá con otro");
-  }
-  const player: Player = { id: crypto.randomUUID(), name: clean, score: 0, joinedAt: Date.now() };
-  await store.hset(K.players, { [player.id]: JSON.stringify(player) });
-  return { id: player.id, name: player.name };
+/** Suma un jugador. Devuelve false si ya estaba o si el anfitrión lo quitó. */
+export function addPlayer(state: GameState, { id, name, at }: JoinMessage) {
+  if (state.players[id] || state.kicked.includes(id)) return false;
+  state.players[id] = { id, name, score: 0, joinedAt: at };
+  return true;
 }
 
-export async function answer(playerId: string, choice: number) {
-  const store = getStore();
-  const [state, rawPlayer] = await Promise.all([getState(), store.hget(K.players, playerId)]);
-  if (!rawPlayer) throw new GameError("Jugador no encontrado", 404);
-  if (state.phase !== "question") throw new GameError("La pregunta está cerrada");
+/** Valida una respuesta recién llegada (`now`: reloj del servidor). */
+export function checkAnswer(state: GameState, playerId: string, choice: number, now: number) {
+  if (!state.players[playerId]) throw new GameError("Jugador no encontrado", 404);
+  if (state.phase !== "question" || state.closed) throw new GameError("La pregunta está cerrada");
 
-  const question = questionsOf(state)[state.q];
+  const question = state.questions[state.q];
   if (!Number.isInteger(choice) || choice < 0 || choice >= question.options.length) {
     throw new GameError("Respuesta inválida");
   }
-  const t = Date.now() - state.startedAt;
+  const t = now - state.startedAt;
   if (t < 0) throw new GameError("Todavía no empezó");
   if (t > timeLimitMs(question) + SCORING.graceMs) throw new GameError("Se acabó el tiempo");
-
-  const key = K.answers(state.gameId, state.q);
-  const ok = await store.hsetnx(key, playerId, JSON.stringify({ c: choice, t } satisfies Answer));
-  if (ok) await store.expire(key, DAY);
-  return { accepted: ok };
 }
 
-export async function playerView(playerId: string): Promise<PlayerView> {
-  const store = getStore();
-  const [state, rawMe] = await Promise.all([getState(), store.hget(K.players, playerId)]);
-  const questions = questionsOf(state);
-  const question = hasQuestion(state.phase) ? questions[state.q] : null;
+/** Guarda una respuesta ya validada. Devuelve false si es de otra pregunta o el jugador ya respondió. */
+export function addAnswer(state: GameState, { playerId, gameId, q, choice, at }: AnswerMessage) {
+  if (state.phase !== "question" || gameId !== state.gameId || q !== state.q) return false;
+  if (!state.players[playerId] || state.answers[playerId]) return false;
+  state.answers[playerId] = { c: choice, t: Math.max(0, at - state.startedAt) };
+  return true;
+}
+
+/** Lo que ve un jugador (`now`: reloj del servidor). */
+export function playerView(state: GameState, playerId: string, now: number): PlayerView {
+  const question = hasQuestion(state.phase) ? state.questions[state.q] : null;
+  const limit = state.phase === "question" ? timeLimitMs(state.questions[state.q]) : 0;
 
   const base: PlayerView = {
     phase: state.phase,
     questionIndex: state.q,
-    totalQuestions: questions.length,
+    totalQuestions: state.questions.length,
     question: question ? { text: question.text, options: question.options } : null,
-    ...timing(state),
+    startsInMs: state.phase === "question" ? Math.max(0, state.startedAt - now) : 0,
+    remainingMs: Math.max(0, Math.min(limit, state.startedAt + limit - now)),
     me: null,
     myAnswer: null,
     result: null,
   };
-  if (!rawMe) return base;
-  const me = JSON.parse(rawMe) as Player;
+  const me = state.players[playerId];
+  if (!me) return base;
   base.me = { id: me.id, name: me.name, score: me.score, rank: null, total: 0 };
 
-  if (state.phase === "question") {
-    const raw = await store.hget(K.answers(state.gameId, state.q), playerId);
-    base.myAnswer = raw ? (JSON.parse(raw) as Answer).c : null;
-  }
+  const mine = state.answers[playerId] ?? null;
+  if (state.phase === "question") base.myAnswer = mine?.c ?? null;
 
   if (state.phase === "reveal" || state.phase === "scoreboard" || state.phase === "final") {
-    const ranked = rankPlayers(await getPlayers(), state.round);
+    const ranked = rankPlayers(Object.values(state.players), state.round);
     base.me.rank = ranked.find((p) => p.id === playerId)?.rank ?? null;
     base.me.total = ranked.length;
     if (state.round && state.phase !== "final") {
-      const raw = await store.hget(K.answers(state.gameId, state.round.q), playerId);
-      const mine = raw ? (JSON.parse(raw) as Answer) : null;
       base.myAnswer = mine?.c ?? null;
       base.result = {
         correct: state.round.correct,
@@ -187,46 +228,38 @@ export async function playerView(playerId: string): Promise<PlayerView> {
 
 // ---------------------------------------------------------------- anfitrión
 
-export async function hostView(): Promise<HostView> {
-  const store = getStore();
-  const [state, players] = await Promise.all([getState(), getPlayers()]);
-  const questions = questionsOf(state);
-  const question = hasQuestion(state.phase) ? questions[state.q] : null;
-  const answered =
-    state.phase === "question" ? await store.hlen(K.answers(state.gameId, state.q)) : 0;
+/** Lo que muestra la pantalla del anfitrión. `clockOffset`: reloj del servidor menos el del anfitrión. */
+export function hostView(state: GameState, clockOffset: number): HostView {
+  const question = hasQuestion(state.phase) ? state.questions[state.q] : null;
+  const asking = state.phase === "question";
+  const startAt = asking ? state.startedAt - clockOffset : 0;
   return {
     phase: state.phase,
     questionIndex: state.q,
-    totalQuestions: questions.length,
+    totalQuestions: state.questions.length,
     question: question
       ? { text: question.text, options: question.options, correct: question.correct }
       : null,
-    ...timing(state),
-    answered,
-    players: rankPlayers(players, state.round),
+    startAt,
+    endAt: asking ? startAt + timeLimitMs(state.questions[state.q]) : 0,
+    answered: asking ? Object.keys(state.answers).length : 0,
+    players: rankPlayers(Object.values(state.players), state.round),
     round: state.round,
   };
 }
 
-function openQuestion(state: GameState, q: number) {
+function openQuestion(state: GameState, q: number, now: number) {
   state.phase = "question";
   state.q = q;
-  state.startedAt = Date.now() + SCORING.countdownMs;
+  state.startedAt = now + SCORING.countdownMs;
+  state.closed = false;
+  state.answers = {};
 }
 
-async function reveal(state: GameState): Promise<boolean> {
-  const store = getStore();
-  // Evita que dos pestañas del anfitrión revelen (y puntúen) la misma pregunta dos veces.
-  const locked = await store.set(K.revealLock(state.gameId, state.q), "1", { nx: true, ex: DAY });
-  if (!locked) return false;
-
-  const question = questionsOf(state)[state.q];
+function reveal(state: GameState) {
+  const question = state.questions[state.q];
   const limit = timeLimitMs(question);
-  const [rawAnswers, players] = await Promise.all([
-    store.hgetall(K.answers(state.gameId, state.q)),
-    getPlayers(),
-  ]);
-  const answers = Object.entries(rawAnswers).map(([id, v]) => ({ id, ...(JSON.parse(v) as Answer) }));
+  const answers = Object.entries(state.answers).map(([id, a]) => ({ id, ...a }));
 
   const counts = question.options.map(() => 0);
   for (const a of answers) counts[a.c]++;
@@ -240,12 +273,7 @@ async function reveal(state: GameState): Promise<boolean> {
       Math.round(SCORING.speedBonusMax * speed) +
       (i === 0 ? SCORING.firstBonus : 0);
   });
-
-  const updated: Record<string, string> = {};
-  for (const p of players) {
-    if (points[p.id]) updated[p.id] = JSON.stringify({ ...p, score: p.score + points[p.id] });
-  }
-  await store.hset(K.players, updated);
+  for (const p of Object.values(state.players)) p.score += points[p.id] ?? 0;
 
   const first = correct[0];
   state.phase = "reveal";
@@ -257,14 +285,11 @@ async function reveal(state: GameState): Promise<boolean> {
     correctCount: correct.length,
     points,
     firstId: first?.id ?? null,
-    first: first
-      ? { name: players.find((p) => p.id === first.id)?.name ?? "?", ms: first.t }
-      : null,
+    first: first ? { name: state.players[first.id]?.name ?? "?", ms: first.t } : null,
   };
-  return true;
 }
 
-/** Valida las preguntas que manda el anfitrión al empezar (salen del localStorage de su navegador). */
+/** Valida las preguntas con las que se empieza (salen del localStorage del anfitrión). */
 function parseQuestions(input: unknown): Question[] {
   if (!Array.isArray(input)) throw new GameError("Preguntas inválidas");
   return input.map((raw, i) => {
@@ -288,45 +313,55 @@ function parseQuestions(input: unknown): Question[] {
   });
 }
 
-export type HostAction = "start" | "reveal" | "scoreboard" | "next" | "reset" | "kick";
+export type HostAction = "start" | "close" | "reveal" | "scoreboard" | "next" | "reset" | "kick";
 
-export async function hostAction(
+/**
+ * Aplica una acción del anfitrión y devuelve la partida resultante
+ * (`now`: reloj del servidor). Si la acción no corresponde a la fase actual, no cambia nada.
+ */
+export function hostAction(
+  state: GameState,
   action: HostAction,
-  { playerId, questions }: { playerId?: string; questions?: unknown } = {},
-) {
-  const store = getStore();
-  const state = await getState();
-
+  { playerId, questions, now }: { playerId?: string; questions?: unknown; now: number },
+): GameState {
   switch (action) {
-    case "start":
+    case "start": {
       if (state.phase !== "lobby") throw new GameError("El juego ya empezó");
-      state.questions = parseQuestions(questions ?? []);
-      if (!state.questions.length) throw new GameError("No hay preguntas cargadas");
-      openQuestion(state, 0);
+      const parsed = parseQuestions(questions ?? []);
+      if (!parsed.length) throw new GameError("No hay preguntas cargadas");
+      state.questions = parsed;
+      openQuestion(state, 0, now);
+      break;
+    }
+    case "close":
+      if (state.phase !== "question" || state.closed) return state;
+      state.closed = true;
       break;
     case "reveal":
-      if (state.phase !== "question") return;
-      // Otra pestaña ya reveló: no pisar su estado más nuevo.
-      if (!(await reveal(state))) return;
+      if (state.phase !== "question") return state;
+      reveal(state);
       break;
     case "scoreboard":
-      if (state.phase !== "reveal") return;
+      if (state.phase !== "reveal") return state;
       state.phase = "scoreboard";
       break;
     case "next":
-      if (state.phase !== "scoreboard") return;
-      if (state.q + 1 < questionsOf(state).length) openQuestion(state, state.q + 1);
+      if (state.phase !== "scoreboard") return state;
+      if (state.q + 1 < state.questions.length) openQuestion(state, state.q + 1, now);
       else state.phase = "final";
       break;
     case "reset":
-      await store.del(K.players);
-      await saveState(newState());
-      return;
+      // Siempre más nueva que la partida que reemplaza.
+      return newGame(Math.max(now, state.createdAt + 1));
     case "kick":
-      if (playerId) await store.hdel(K.players, playerId);
-      return;
+      if (!playerId || !state.players[playerId]) return state;
+      delete state.players[playerId];
+      delete state.answers[playerId];
+      state.kicked.push(playerId);
+      break;
     default:
       throw new GameError("Acción desconocida");
   }
-  await saveState(state);
+  touch(state);
+  return state;
 }

@@ -1,4 +1,4 @@
-// Tipos compartidos entre la API y las páginas del cliente (sin respuestas correctas).
+// Lo que muestran las pantallas: la de los jugadores (sin respuestas correctas) y la del anfitrión.
 
 export type Phase = "lobby" | "question" | "reveal" | "scoreboard" | "final";
 
@@ -41,8 +41,9 @@ export interface HostView {
   questionIndex: number;
   totalQuestions: number;
   question: (PublicQuestion & { correct: number }) | null;
-  startsInMs: number;
-  remainingMs: number;
+  /** Cuándo abre y cuándo cierra la pregunta actual (ms, reloj del anfitrión); 0 fuera de una pregunta. */
+  startAt: number;
+  endAt: number;
   answered: number;
   players: RankedPlayer[];
   round: RoundSummary | null;

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { useNow, useOrigin, usePoll, useStoredValue, writeStorage } from "@/components/hooks";
+import { useHostGame } from "@/components/game";
+import { useNow, useOrigin, useStoredValue, writeStorage } from "@/components/hooks";
 import { OPTION_STYLES } from "@/components/options";
 import { loadExampleQuestions, useStoredQuestions } from "@/components/questions";
 import { QuestionsPanel } from "@/components/QuestionsPanel";
@@ -26,7 +27,7 @@ function Login({ onLogin }: { onLogin: (pw: string) => void }) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/host", { headers: { "x-host-password": pw }, cache: "no-store" });
+    const res = await fetch("/api/host/questions", { headers: { "x-host-password": pw }, cache: "no-store" });
     if (res.ok) onLogin(pw);
     else setError("Contraseña incorrecta");
   }
@@ -60,41 +61,28 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
   const questions = useStoredQuestions();
   const autoRevealed = useRef<number | null>(null);
 
-  const fetcher = useCallback(async () => {
-    const res = await fetch("/api/host", {
-      headers: { "x-host-password": password },
-      cache: "no-store",
-    });
-    if (res.status === 401) {
-      onLogout();
-      return null;
-    }
-    if (!res.ok) throw new Error((await res.json()).error ?? "Error");
-    return (await res.json()) as HostView;
-  }, [password, onLogout]);
-  const { data, error, refresh } = usePoll(fetcher, 1000);
+  const { data, error, act: run } = useHostGame(password, onLogout);
 
+  /** Devuelve si la acción se pudo aplicar. */
   const act = useCallback(
     async (action: HostAction, playerId?: string) => {
       setBusy(true);
       try {
-        const res = await fetch("/api/host", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-host-password": password },
-          body: JSON.stringify({
-            action,
-            playerId,
-            // Las preguntas viven en el localStorage de este navegador: el servidor las recibe al empezar.
-            questions: action === "start" ? (questions ?? []) : undefined,
-          }),
+        await run(action, {
+          playerId,
+          // Las preguntas viven en el localStorage de este navegador: se copian a la partida al empezar.
+          questions: action === "start" ? (questions ?? []) : undefined,
         });
-        setActionError(res.ok ? null : ((await res.json()).error ?? "Error"));
+        setActionError(null);
+        return true;
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : "Error");
+        return false;
       } finally {
         setBusy(false);
-        refresh();
       }
     },
-    [password, refresh, questions],
+    [run, questions],
   );
 
   // Primera vez en este navegador: copiar al localStorage las preguntas de ejemplo.
@@ -117,7 +105,10 @@ function Host({ password, onLogout }: { password: string; onLogout: () => void }
       const allIn = data.players.length > 0 && data.answered >= data.players.length;
       if (now >= data.startAt && (timeUp || allIn)) {
         autoRevealed.current = data.questionIndex;
-        act("reveal");
+        // Si no se pudo (sin conexión), se vuelve a intentar.
+        act("reveal").then((ok) => {
+          if (!ok) autoRevealed.current = null;
+        });
       }
     }, 250);
     return () => clearInterval(id);
@@ -206,7 +197,7 @@ function Controls({
   busy,
   act,
 }: {
-  data: HostView & { startAt: number };
+  data: HostView;
   now: number;
   busy: boolean;
   act: (a: HostAction) => void;
@@ -290,7 +281,7 @@ function Lobby({
   );
 }
 
-function QuestionScreen({ data, now }: { data: HostView & { startAt: number; endAt: number }; now: number }) {
+function QuestionScreen({ data, now }: { data: HostView; now: number }) {
   const q = data.question!;
   const startsIn = Math.ceil((data.startAt - now) / 1000);
   const secondsLeft = Math.max(0, Math.ceil((data.endAt - now) / 1000));

@@ -19,7 +19,7 @@ export default function PlayPage() {
   }, [player, router]);
 
   const fetcher = useCallback(async () => {
-    const res = await fetch(`/api/state?playerId=${player!.id}`, { cache: "no-store" });
+    const res = await fetch(`/api/game?playerId=${player!.id}`, { cache: "no-store" });
     if (!res.ok) throw new Error("Sin conexión");
     return (await res.json()) as PlayerView;
   }, [player]);
@@ -38,10 +38,10 @@ export default function PlayPage() {
     if (!data || !player) return;
     setPicked({ q: data.questionIndex, choice });
     setAnswerError(null);
-    const res = await fetch("/api/answer", {
+    const res = await fetch("/api/game", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ playerId: player.id, choice }),
+      body: JSON.stringify({ type: "answer", playerId: player.id, choice }),
     });
     if (!res.ok) {
       setAnswerError((await res.json()).error ?? "No se pudo enviar");
